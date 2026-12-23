@@ -13,6 +13,8 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstring>
 #include <filesystem>
@@ -22,6 +24,7 @@
 #include <sstream>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -620,6 +623,27 @@ class FailingPartialDownloadClient final : public autoupdater::INetworkClient {
 
   private:
     std::string partial_;
+};
+
+class AlwaysFailingDownloadClient final : public autoupdater::INetworkClient {
+  public:
+    autoupdater::Result<autoupdater::TextResponse> getText(const std::string&, const autoupdater::NetworkOptions&,
+                                                           std::uint64_t,
+                                                           autoupdater::CancellationToken&) noexcept override {
+        return autoupdater::Result<autoupdater::TextResponse>::fail(
+            {autoupdater::ErrorCode::NetworkError, "Text request is not supported by this test client"});
+    }
+
+    autoupdater::Result<autoupdater::DownloadResult>
+    downloadToFile(const std::string&, autoupdater::IRootedFile&, const autoupdater::NetworkOptions&, std::uint64_t,
+                   const std::optional<autoupdater::DownloadResumeInfo>&, autoupdater::ProgressCallback,
+                   autoupdater::CancellationToken&) noexcept override {
+        calls.fetch_add(1, std::memory_order_release);
+        return autoupdater::Result<autoupdater::DownloadResult>::fail(
+            {autoupdater::ErrorCode::NetworkError, "Injected transport failure"});
+    }
+
+    std::atomic<int> calls{0};
 };
 
 class FailingStreamHashProvider final : public autoupdater::IHashProvider {
@@ -1380,6 +1404,42 @@ void testDownloadExecutorContainsSwapsAndHardLinks() {
         std::error_code ec;
         std::filesystem::remove_all(root, ec);
     }
+}
+
+void testDownloadExecutorRetrySleepHonorsCancellation() {
+    auto fileSystem = autoupdater::createDefaultFileSystem();
+    auto hash = autoupdater::createDefaultHashProvider();
+    const auto root = makeTestRoot("libAutoUpdater-download-retry-cancel");
+    const auto staging = root / "staging";
+    autoupdater::Config config;
+    config.manifestUrl = "https://updates.example.test/manifest.json";
+    config.tempDir = staging;
+    config.retry.maxRetries = 3;
+    config.retry.retryDelay = std::chrono::seconds(6);
+    config.network.enableResume = false;
+    config.security.allowedBaseUrls = {"https://updates.example.test/"};
+    auto decision = oneFileDecision("complete-payload");
+    AlwaysFailingDownloadClient network;
+    autoupdater::CancellationToken cancel;
+    std::thread cancelThread([&] {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (network.calls.load(std::memory_order_acquire) == 0 && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        cancel.cancel();
+    });
+
+    const auto started = std::chrono::steady_clock::now();
+    auto result = autoupdater::executeDownloads(config, decision, network, *fileSystem, *hash, nullptr, {}, cancel);
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+    cancelThread.join();
+
+    LAU_REQUIRE(!result);
+    LAU_REQUIRE(result.error().code == autoupdater::ErrorCode::Cancelled);
+    LAU_REQUIRE(network.calls.load(std::memory_order_acquire) == 1);
+    LAU_REQUIRE(elapsed < std::chrono::seconds(3));
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
 }
 
 void testDownloadExecutorKeepsValidatorsBoundToTheirResource() {

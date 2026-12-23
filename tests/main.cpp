@@ -78,6 +78,7 @@ void testApplyExecutorReconcilesPublishedCommitAcknowledgements();
 void testRootedFileSystemPinsHandlesAndRejectsSwaps();
 void testLocalSnapshotUsesOneOpenedFileHandle();
 void testDownloadExecutorContainsSwapsAndHardLinks();
+void testDownloadExecutorRetrySleepHonorsCancellation();
 void testDownloadExecutorKeepsValidatorsBoundToTheirResource();
 void testDefaultNetworkAndDownloadExecutorReportCompleteFileProgress();
 void testDownloadResumeUsesOpaqueStableResourceKeys();
@@ -122,6 +123,11 @@ void testUpdaterHealthConfirmationDeadlineAndRetention();
 void testUpdaterReconcilesCompletedRollbackPendingState();
 void testUpdaterReconcilesLegacyCompletedRollbackPendingState();
 void testApplyLauncherBoundsProcessWaitTimeout();
+void testApplyLauncherStagesUpdaterCopy();
+void testApplyLauncherRejectsMissingUpdater();
+void testUpdaterCanSuppressIntermediateCheckResultBeforeDownload();
+void testUpdaterStillReportsTerminalCheckResultWhenSuppressed();
+void testUpdaterReportsReinstallRequired();
 void testUpdaterDelegatesRollbackToTerminalBoundExternalPlan();
 void testUpdaterFailsClosedWhenAcceptedStateIsUnreadable();
 void testFuzzSmokeParsersAndPaths();
@@ -234,6 +240,7 @@ int main(int argc, char* argv[]) {
         {"RootedFileSystemPinsHandlesAndRejectsSwaps", testRootedFileSystemPinsHandlesAndRejectsSwaps},
         {"LocalSnapshotUsesOneOpenedFileHandle", testLocalSnapshotUsesOneOpenedFileHandle},
         {"DownloadExecutorContainsSwapsAndHardLinks", testDownloadExecutorContainsSwapsAndHardLinks},
+        {"DownloadExecutorRetrySleepHonorsCancellation", testDownloadExecutorRetrySleepHonorsCancellation},
         {"DownloadExecutorKeepsValidatorsBoundToTheirResource",
          testDownloadExecutorKeepsValidatorsBoundToTheirResource},
         {"DefaultNetworkAndDownloadExecutorReportCompleteFileProgress",
@@ -286,6 +293,13 @@ int main(int argc, char* argv[]) {
         {"UpdaterReconcilesLegacyCompletedRollbackPendingState",
          testUpdaterReconcilesLegacyCompletedRollbackPendingState},
         {"ApplyLauncherBoundsProcessWaitTimeout", testApplyLauncherBoundsProcessWaitTimeout},
+        {"ApplyLauncherStagesUpdaterCopy", testApplyLauncherStagesUpdaterCopy},
+        {"ApplyLauncherRejectsMissingUpdater", testApplyLauncherRejectsMissingUpdater},
+        {"UpdaterCanSuppressIntermediateCheckResultBeforeDownload",
+         testUpdaterCanSuppressIntermediateCheckResultBeforeDownload},
+        {"UpdaterStillReportsTerminalCheckResultWhenSuppressed",
+         testUpdaterStillReportsTerminalCheckResultWhenSuppressed},
+        {"UpdaterReportsReinstallRequired", testUpdaterReportsReinstallRequired},
         {"UpdaterDelegatesRollbackToTerminalBoundExternalPlan",
          testUpdaterDelegatesRollbackToTerminalBoundExternalPlan},
         {"UpdaterFailsClosedWhenAcceptedStateIsUnreadable", testUpdaterFailsClosedWhenAcceptedStateIsUnreadable},

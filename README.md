@@ -106,6 +106,13 @@ atomically clears the matching pending record, but rollback backups are
 retained under a manifest-specific directory; the library does not delete
 them automatically.
 
+If you re-check the manifest after the user accepts a previously displayed
+"update available" result, call `checkAndDownloadAsync(false)` to skip the
+duplicate `onCheckResult` before downloading. Terminal outcomes such as up to
+date or reinstall required are still reported. When launching
+`autoupdater_apply`, the library starts a staged copy under `tempDir`, so the
+installed updater executable can be replaced by the update itself.
+
 ## Install and Integration
 
 After installation:

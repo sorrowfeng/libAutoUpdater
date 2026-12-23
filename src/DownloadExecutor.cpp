@@ -49,6 +49,23 @@ std::string temporaryDownloadPath(const std::string& target) {
     return target + ".download";
 }
 
+// Sleep in short slices so a cancellation request does not have to wait for a
+// long configured retry delay.
+void waitForRetryDelay(const RetryOptions& retry, const CancellationToken& cancel) {
+    constexpr auto kPollInterval = std::chrono::milliseconds(50);
+    const auto deadline = std::chrono::steady_clock::now() + retry.retryDelay;
+    while (!cancel.isCancelled()) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            return;
+        }
+        const auto remaining = deadline - now;
+        const auto slice =
+            std::min(remaining, std::chrono::duration_cast<std::chrono::steady_clock::duration>(kPollInterval));
+        std::this_thread::sleep_for(slice);
+    }
+}
+
 Error appendSecondaryError(Error primary, const std::string& context, const Error& secondary) {
     primary.message += "; " + context + " [" + toString(secondary.code) + "]: " + secondary.message;
     return primary;
@@ -747,7 +764,7 @@ Result<void> executeDownloads(const Config& config, const UpdateDecision& decisi
                 }
 
                 if (attempt < config.retry.maxRetries) {
-                    std::this_thread::sleep_for(config.retry.retryDelay);
+                    waitForRetryDelay(config.retry, cancel);
                 }
             }
 

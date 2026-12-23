@@ -579,6 +579,7 @@ autoupdater::Config rollbackConfig(const std::filesystem::path& root) {
     config.installDir = root / "install";
     config.tempDir = root / "requests";
     config.updaterExecutable = root / "autoupdater_apply";
+    writeFileContents(config.updaterExecutable, "updater-binary");
     config.applyWaitTimeout = std::chrono::seconds(17);
     return config;
 }
@@ -711,16 +712,21 @@ class ScopedTempDir final {
     std::filesystem::path path_;
 };
 
-std::string manifestJson(const std::string& version, const std::string& releaseId) {
-    return std::string(R"json({
+std::string manifestJson(const std::string& version, const std::string& releaseId, const std::string& minVersion = {}) {
+    std::string json = std::string(R"json({
       "schemaVersion": 1,
       "version": ")json") +
-           version + R"json(",
+                       version + R"json(",
       "releaseId": ")json" +
-           releaseId + R"json(",
-      "baseUrl": "https://updates.example.test/release/",
+                       releaseId + R"json(",
+      "baseUrl": "https://updates.example.test/release/",)json";
+    if (!minVersion.empty()) {
+        json += "\n      \"minVersion\": \"" + minVersion + "\",";
+    }
+    json += R"json(
       "files": []
     })json";
+    return json;
 }
 
 autoupdater::Config updaterConfig(const std::filesystem::path& root) {
@@ -731,6 +737,7 @@ autoupdater::Config updaterConfig(const std::filesystem::path& root) {
     config.installDir = root / "install";
     config.tempDir = root / "staging";
     config.updaterExecutable = root / "autoupdater_apply";
+    writeFileContents(config.updaterExecutable, "updater-binary");
     config.security.allowedBaseUrls = {"https://updates.example.test/"};
     std::filesystem::create_directories(config.installDir);
     return config;
@@ -1702,9 +1709,12 @@ void testUpdaterReconcilesLegacyCompletedRollbackPendingState() {
 }
 
 void testApplyLauncherBoundsProcessWaitTimeout() {
+    ScopedTempDir temp;
     autoupdater::Config config;
-    config.updaterExecutable = "autoupdater_apply";
-    config.installDir = "install";
+    config.updaterExecutable = temp.path() / "autoupdater_apply";
+    config.installDir = temp.path() / "install";
+    config.tempDir = temp.path() / "staging";
+    writeFileContents(config.updaterExecutable, "updater-binary");
     CapturingProcessLauncher launcher;
     const std::string digest(64, 'a');
 
@@ -1729,6 +1739,196 @@ void testApplyLauncherBoundsProcessWaitTimeout() {
     const auto request = launcher.request();
     LAU_REQUIRE(request);
     LAU_REQUIRE(argumentValue(*request, "--wait") == std::optional<std::string>("0"));
+}
+
+void testApplyLauncherStagesUpdaterCopy() {
+    ScopedTempDir temp;
+    const auto installDir = temp.path() / "install";
+    const auto tempDir = temp.path() / "staging";
+    autoupdater::Config config;
+    config.installDir = installDir;
+    config.tempDir = tempDir;
+    config.updaterExecutable = installDir / "autoupdater_apply";
+    writeFileContents(config.updaterExecutable, "updater-binary-v1");
+    CapturingProcessLauncher launcher;
+    const std::string digest(64, 'a');
+
+    auto launched = autoupdater::launchApplyProcess(config, tempDir / "apply-plan.json", digest,
+                                                    autoupdater::ApplyLaunchIntent::Install, launcher);
+    LAU_REQUIRE(launched);
+    LAU_REQUIRE(launcher.launchCalls() == 1);
+    auto request = launcher.request();
+    LAU_REQUIRE(request.has_value());
+    const auto staged = tempDir / "launcher" / config.updaterExecutable.filename();
+    LAU_REQUIRE(request->executable == staged);
+    LAU_REQUIRE(request->executable != config.updaterExecutable);
+    LAU_REQUIRE(request->workingDirectory == installDir);
+    LAU_REQUIRE(request->detached);
+    LAU_REQUIRE(readFileContents(staged) == "updater-binary-v1");
+    LAU_REQUIRE(readFileContents(config.updaterExecutable) == "updater-binary-v1");
+
+    writeFileContents(config.updaterExecutable, "updater-binary-v2");
+    launched = autoupdater::launchApplyProcess(config, tempDir / "apply-plan.json", digest,
+                                               autoupdater::ApplyLaunchIntent::Install, launcher);
+    LAU_REQUIRE(launched);
+    LAU_REQUIRE(launcher.launchCalls() == 2);
+    LAU_REQUIRE(readFileContents(staged) == "updater-binary-v2");
+}
+
+void testApplyLauncherRejectsMissingUpdater() {
+    ScopedTempDir temp;
+    autoupdater::Config config;
+    config.installDir = temp.path() / "install";
+    config.tempDir = temp.path() / "staging";
+    config.updaterExecutable = config.installDir / "missing-updater";
+    CapturingProcessLauncher launcher;
+    const std::string digest(64, 'a');
+
+    auto launched = autoupdater::launchApplyProcess(config, config.tempDir / "apply-plan.json", digest,
+                                                    autoupdater::ApplyLaunchIntent::Install, launcher);
+    LAU_REQUIRE(!launched);
+    LAU_REQUIRE(launched.error().code == autoupdater::ErrorCode::ApplyLaunchFailed);
+    LAU_REQUIRE(launched.error().phase == autoupdater::ErrorPhase::Apply);
+    LAU_REQUIRE(launcher.launchCalls() == 0);
+    LAU_REQUIRE(!std::filesystem::exists(config.tempDir / "launcher"));
+
+    auto missingTempConfig = config;
+    missingTempConfig.tempDir.clear();
+    auto rejected = autoupdater::launchApplyProcess(missingTempConfig, "apply-plan.json", digest,
+                                                    autoupdater::ApplyLaunchIntent::Install, launcher);
+    LAU_REQUIRE(!rejected);
+    LAU_REQUIRE(rejected.error().code == autoupdater::ErrorCode::ApplyLaunchFailed);
+    LAU_REQUIRE(launcher.launchCalls() == 0);
+}
+
+void testUpdaterCanSuppressIntermediateCheckResultBeforeDownload() {
+    ScopedTempDir temp;
+    const auto config = updaterConfig(temp.path());
+    auto network = std::make_shared<ScriptedManifestNetwork>(std::vector<ScriptedManifestNetwork::Step>{
+        ScriptedManifestNetwork::Step::response(manifestJson("2.0.0", "release-2"))});
+    auto stateStore = std::make_shared<PendingStateStore>();
+    auto launcher = std::make_shared<CapturingProcessLauncher>();
+    autoupdater::Updater updater(config);
+    updater.setNetworkClient(network);
+    updater.setStateStore(stateStore);
+    updater.setProcessLauncher(launcher);
+
+    std::atomic<int> checks{0};
+    std::atomic<int> ready{0};
+    std::atomic<int> errors{0};
+    autoupdater::Callbacks callbacks;
+    callbacks.onCheckResult = [&](const autoupdater::CheckResult&) { checks.fetch_add(1, std::memory_order_relaxed); };
+    callbacks.onReadyToApply = [&] { ready.fetch_add(1, std::memory_order_relaxed); };
+    callbacks.onError = [&](const autoupdater::Error&) { errors.fetch_add(1, std::memory_order_relaxed); };
+    updater.setCallbacks(std::move(callbacks));
+
+    updater.checkAndDownloadAsync(false);
+    LAU_REQUIRE(waitUntil([&] {
+        return updater.state() == autoupdater::State::ReadyToApply && ready.load(std::memory_order_relaxed) == 1;
+    }));
+    LAU_REQUIRE(checks.load(std::memory_order_relaxed) == 0);
+    LAU_REQUIRE(errors.load(std::memory_order_relaxed) == 0);
+    LAU_REQUIRE(launcher->launchCalls() == 0);
+    LAU_REQUIRE(stateStore->savePendingCalls() == 1);
+}
+
+void testUpdaterStillReportsTerminalCheckResultWhenSuppressed() {
+    ScopedTempDir temp;
+    const auto config = updaterConfig(temp.path());
+    auto network = std::make_shared<ScriptedManifestNetwork>(std::vector<ScriptedManifestNetwork::Step>{
+        ScriptedManifestNetwork::Step::response(manifestJson("1.0.0", "release-1"))});
+    auto stateStore = std::make_shared<PendingStateStore>();
+    auto launcher = std::make_shared<CapturingProcessLauncher>();
+    autoupdater::Updater updater(config);
+    updater.setNetworkClient(network);
+    updater.setStateStore(stateStore);
+    updater.setProcessLauncher(launcher);
+
+    std::atomic<int> checks{0};
+    std::atomic<bool> sawUpdateAvailable{true};
+    std::atomic<int> errors{0};
+    autoupdater::Callbacks callbacks;
+    callbacks.onCheckResult = [&](const autoupdater::CheckResult& result) {
+        sawUpdateAvailable.store(result.updateAvailable, std::memory_order_relaxed);
+        checks.fetch_add(1, std::memory_order_release);
+    };
+    callbacks.onError = [&](const autoupdater::Error&) { errors.fetch_add(1, std::memory_order_relaxed); };
+    updater.setCallbacks(std::move(callbacks));
+
+    updater.checkAndDownloadAsync(false);
+    LAU_REQUIRE(waitUntil([&] {
+        return updater.state() == autoupdater::State::UpToDate && checks.load(std::memory_order_acquire) == 1;
+    }));
+    LAU_REQUIRE(!sawUpdateAvailable.load(std::memory_order_relaxed));
+    LAU_REQUIRE(errors.load(std::memory_order_relaxed) == 0);
+    LAU_REQUIRE(stateStore->savePendingCalls() == 0);
+}
+
+void testUpdaterReportsReinstallRequired() {
+    enum class Operation { Check, CheckAndDownload, CheckAndDownloadSilent, Download };
+    for (const auto operation :
+         {Operation::Check, Operation::CheckAndDownload, Operation::CheckAndDownloadSilent, Operation::Download}) {
+        ScopedTempDir temp;
+        const auto config = updaterConfig(temp.path());
+        auto network = std::make_shared<ScriptedManifestNetwork>(std::vector<ScriptedManifestNetwork::Step>{
+            ScriptedManifestNetwork::Step::response(manifestJson("2.0.0", "release-2", "2.0.0"))});
+        auto stateStore = std::make_shared<PendingStateStore>();
+        auto launcher = std::make_shared<CapturingProcessLauncher>();
+        autoupdater::Updater updater(config);
+        updater.setNetworkClient(network);
+        updater.setStateStore(stateStore);
+        updater.setProcessLauncher(launcher);
+
+        std::atomic<int> checks{0};
+        std::atomic<int> errors{0};
+        std::atomic<int> ready{0};
+        std::atomic_bool sawReinstallRequired{false};
+        std::atomic_bool sawUpdateAvailable{true};
+        std::atomic<autoupdater::ErrorCode> errorCode{autoupdater::ErrorCode::None};
+        std::atomic<autoupdater::ErrorPhase> errorPhase{autoupdater::ErrorPhase::Apply};
+        autoupdater::Callbacks callbacks;
+        callbacks.onCheckResult = [&](const autoupdater::CheckResult& result) {
+            sawReinstallRequired.store(result.reinstallRequired, std::memory_order_relaxed);
+            sawUpdateAvailable.store(result.updateAvailable, std::memory_order_relaxed);
+            checks.fetch_add(1, std::memory_order_release);
+        };
+        callbacks.onReadyToApply = [&] { ready.fetch_add(1, std::memory_order_relaxed); };
+        callbacks.onError = [&](const autoupdater::Error& error) {
+            errorCode.store(error.code, std::memory_order_relaxed);
+            errorPhase.store(error.phase, std::memory_order_relaxed);
+            errors.fetch_add(1, std::memory_order_release);
+        };
+        updater.setCallbacks(std::move(callbacks));
+
+        switch (operation) {
+        case Operation::Check:
+            updater.checkAsync();
+            break;
+        case Operation::CheckAndDownload:
+            updater.checkAndDownloadAsync();
+            break;
+        case Operation::CheckAndDownloadSilent:
+            updater.checkAndDownloadAsync(false);
+            break;
+        case Operation::Download:
+            updater.downloadAsync();
+            break;
+        }
+
+        LAU_REQUIRE(waitUntil([&] {
+            return updater.state() == autoupdater::State::Failed && checks.load(std::memory_order_acquire) == 1 &&
+                   errors.load(std::memory_order_acquire) == 1;
+        }));
+        LAU_REQUIRE(errorCode.load(std::memory_order_relaxed) == autoupdater::ErrorCode::ReinstallRequired);
+        LAU_REQUIRE(errorPhase.load(std::memory_order_relaxed) == autoupdater::ErrorPhase::General);
+        LAU_REQUIRE(sawReinstallRequired.load(std::memory_order_relaxed));
+        LAU_REQUIRE(!sawUpdateAvailable.load(std::memory_order_relaxed));
+        LAU_REQUIRE(ready.load(std::memory_order_relaxed) == 0);
+        LAU_REQUIRE(network->calls() == 1);
+        LAU_REQUIRE(launcher->launchCalls() == 0);
+        LAU_REQUIRE(stateStore->savePendingCalls() == 0);
+        LAU_REQUIRE(updater.state() == autoupdater::State::Failed);
+    }
 }
 
 void testUpdaterDelegatesRollbackToTerminalBoundExternalPlan() {
@@ -1776,7 +1976,9 @@ void testUpdaterDelegatesRollbackToTerminalBoundExternalPlan() {
 
     const auto launch = launcher->request();
     LAU_REQUIRE(launch.has_value());
-    LAU_REQUIRE(launch->executable == config.updaterExecutable);
+    const auto stagedUpdater = config.tempDir / "launcher" / config.updaterExecutable.filename();
+    LAU_REQUIRE(launch->executable == stagedUpdater);
+    LAU_REQUIRE(readFileContents(stagedUpdater) == "updater-binary");
     LAU_REQUIRE(launch->workingDirectory == config.installDir);
     LAU_REQUIRE(launch->detached);
     LAU_REQUIRE(hasArgument(*launch, "--rollback"));

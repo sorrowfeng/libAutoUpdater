@@ -90,6 +90,11 @@ bool validHealthConfirmationTimeout(std::chrono::seconds timeout) noexcept {
     return timeout.count() >= 0 && timeout <= kMaximumHealthConfirmationTimeout;
 }
 
+Error reinstallRequiredError() {
+    return {ErrorCode::ReinstallRequired,
+            "Current version is below the manifest minVersion; a manual reinstall is required"};
+}
+
 Result<bool> healthConfirmationExpired(const std::optional<util::UtcInstant>& completedAt,
                                        std::chrono::seconds timeout) {
     if (!validHealthConfirmationTimeout(timeout)) {
@@ -855,13 +860,19 @@ struct Updater::Impl : std::enable_shared_from_this<Updater::Impl> {
             if (!storeChecked(std::move(checked))) {
                 return;
             }
+            if (check.reinstallRequired) {
+                publishCheckResult(generation, check);
+                reportGenerationError(generation, reinstallRequiredError());
+                return;
+            }
             setGenerationState(generation, check.updateAvailable ? State::UpdateAvailable : State::UpToDate);
             publishCheckResult(generation, check);
         });
     }
 
-    void checkAndDownloadAsync(std::shared_ptr<std::atomic_bool> periodicToken = {}) noexcept {
-        start([this, periodicToken = std::move(periodicToken)] {
+    void checkAndDownloadAsync(std::shared_ptr<std::atomic_bool> periodicToken = {},
+                               bool notifyBeforeDownload = true) noexcept {
+        start([this, periodicToken = std::move(periodicToken), notifyBeforeDownload] {
             const bool periodicRequest = static_cast<bool>(periodicToken);
             if (periodicToken && periodicToken->load(std::memory_order_acquire)) {
                 return;
@@ -894,13 +905,21 @@ struct Updater::Impl : std::enable_shared_from_this<Updater::Impl> {
                 return;
             }
 
-            if (!check.updateAvailable || check.reinstallRequired) {
-                setGenerationState(generation, check.updateAvailable ? State::UpdateAvailable : State::UpToDate);
+            if (check.reinstallRequired) {
+                publishCheckResult(generation, check);
+                reportGenerationError(generation, reinstallRequiredError());
+                return;
+            }
+
+            if (!check.updateAvailable) {
+                setGenerationState(generation, State::UpToDate);
                 publishCheckResult(generation, check);
                 return;
             }
 
-            publishCheckResult(generation, check);
+            if (notifyBeforeDownload) {
+                publishCheckResult(generation, check);
+            }
             auto prepared = downloadAndPrepare(checked, deps);
             if (!prepared) {
                 reportGenerationError(generation, prepared.error());
@@ -1080,15 +1099,23 @@ struct Updater::Impl : std::enable_shared_from_this<Updater::Impl> {
                 }
                 publishCheckResult(generation, check);
                 checked = std::move(fresh);
-                if (!check.updateAvailable || check.reinstallRequired) {
-                    setGenerationState(generation, check.updateAvailable ? State::UpdateAvailable : State::UpToDate);
+                if (check.reinstallRequired) {
+                    reportGenerationError(generation, reinstallRequiredError());
+                    return;
+                }
+                if (!check.updateAvailable) {
+                    setGenerationState(generation, State::UpToDate);
                     return;
                 }
             }
 
             const auto generation = checked->id;
             const auto& check = checked->decision.checkResult;
-            if (!check.updateAvailable || check.reinstallRequired) {
+            if (check.reinstallRequired) {
+                reportGenerationError(generation, reinstallRequiredError());
+                return;
+            }
+            if (!check.updateAvailable) {
                 return;
             }
             if (!implicitCheck && !checkedForDownload(generation)) {
@@ -1441,9 +1468,9 @@ void Updater::checkOnStartupAsync(bool downloadWhenAvailable) noexcept {
     impl->checkOnStartupAsync(downloadWhenAvailable);
 }
 
-void Updater::checkAndDownloadAsync() noexcept {
+void Updater::checkAndDownloadAsync(bool notifyBeforeDownload) noexcept {
     auto impl = impl_;
-    impl->checkAndDownloadAsync();
+    impl->checkAndDownloadAsync({}, notifyBeforeDownload);
 }
 
 void Updater::downloadAsync() noexcept {

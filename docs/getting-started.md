@@ -49,6 +49,12 @@ updater.setCallbacks({
 updater.checkAndDownloadAsync();
 ```
 
+To re-check after the user accepts an already displayed result, call
+`checkAndDownloadAsync(false)` so the duplicate update-available callback is
+skipped; terminal results are still delivered. The external updater is launched
+from a staged copy under `tempDir`, allowing the installed `autoupdater_apply`
+to be part of the update.
+
 The allowlist is mandatory for HTTP(S), not optional. For a production network
 feed, keep `verifyTls=true`, set `requireManifestSignature=true`, and embed the
 trusted release public key. Both an index and its selected release manifest are

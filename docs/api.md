@@ -23,6 +23,12 @@ The output directory is `build/docs/html`.
 
 `Updater` exposes asynchronous methods. Check, download, and apply scheduling run in the background. Callbacks are delivered through `IEventDispatcher`.
 
+`checkAndDownloadAsync(false)` suppresses the intermediate `onCheckResult` for
+an available update before downloads start; use it when a previous check result
+has already been displayed. Terminal outcomes such as up to date or reinstall
+required are still reported. A reinstall-required check enters `Failed` and
+reports `ErrorCode::ReinstallRequired`.
+
 ## Config
 
 `Config` describes the client environment and policy:
@@ -33,7 +39,9 @@ The output directory is `build/docs/html`.
   root; `Updater` always derives `<version>/<manifest-sha256>` beneath it so
   caller-supplied roots cannot mix artifacts or apply plans from two manifests.
   Give each installation its own root; sharing one custom `tempDir` across
-  installations is unsupported.
+  installations is unsupported. Before launch, `updaterExecutable` is copied to
+  `<tempDir>/launcher/<file name>` and the staged copy is executed, allowing the
+  installed updater executable itself to be replaced by the update.
 - Network policy: connect and transfer timeouts, TLS, resumable downloads. Positive timeout values bound transport waits; zero disables the corresponding bound.
 - Security policy: signatures, public key, URL allowlist, anti-downgrade, expired manifest rejection. Setting `rejectDowngrade=false` permits only downgrades requested by an independently verified release manifest; it does not make unsigned downgrade requests effective.
 - Apply policy: process wait timeout and healthy-confirmation timeout. Both

@@ -5,6 +5,10 @@
 #include "util/PathUtil.h"
 #include "util/Sha256.h"
 
+#include <filesystem>
+#include <system_error>
+#include <utility>
+
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -23,6 +27,65 @@ std::uint64_t currentProcessId() {
 #endif
 }
 
+// Launch from a staged copy so the installed updater executable can itself be
+// replaced by the update that is about to run. On Windows the running image is
+// locked and cannot be overwritten in place.
+Result<std::filesystem::path> prepareLauncherCopy(const Config& config, ErrorPhase phase) {
+    const auto fail = [phase](ErrorCode code, std::string message) {
+        return Result<std::filesystem::path>::fail(
+            detail::withErrorPhase({code, std::move(message), ErrorPhase::General}, phase));
+    };
+
+    const auto& source = config.updaterExecutable;
+    std::error_code ec;
+    const bool sourceExists = std::filesystem::exists(source, ec);
+    if (ec) {
+        return fail(ErrorCode::FileSystemError, "Failed to inspect updaterExecutable: " + ec.message());
+    }
+    if (!sourceExists) {
+        return fail(ErrorCode::ApplyLaunchFailed, "updaterExecutable does not exist");
+    }
+    const auto sourceStatus = std::filesystem::status(source, ec);
+    if (ec) {
+        return fail(ErrorCode::FileSystemError, "Failed to inspect updaterExecutable: " + ec.message());
+    }
+    if (!std::filesystem::is_regular_file(sourceStatus)) {
+        return fail(ErrorCode::ApplyLaunchFailed, "updaterExecutable is not a regular file");
+    }
+
+    const auto fileName = source.filename();
+    if (fileName.empty()) {
+        return fail(ErrorCode::ApplyLaunchFailed, "updaterExecutable has no file name");
+    }
+
+    const auto launcherDir = config.tempDir / "launcher";
+    std::filesystem::create_directories(launcherDir, ec);
+    if (ec) {
+        return fail(ErrorCode::FileSystemError, "Failed to create launch staging directory: " + ec.message());
+    }
+
+    const auto target = launcherDir / fileName;
+    const bool targetExists = std::filesystem::exists(target, ec);
+    if (!ec && targetExists && std::filesystem::equivalent(source, target, ec) && !ec) {
+        return Result<std::filesystem::path>::ok(target);
+    }
+    ec.clear();
+
+    std::filesystem::copy_file(source, target, std::filesystem::copy_options::overwrite_existing, ec);
+    if (ec) {
+        return fail(ErrorCode::FileSystemError, "Failed to stage updaterExecutable: " + ec.message());
+    }
+
+#ifndef _WIN32
+    std::filesystem::permissions(target, sourceStatus.permissions(), ec);
+    if (ec) {
+        return fail(ErrorCode::FileSystemError, "Failed to set permissions on staged updater: " + ec.message());
+    }
+#endif
+
+    return Result<std::filesystem::path>::ok(target);
+}
+
 } // namespace
 
 Result<void> launchApplyProcess(const Config& config, const std::filesystem::path& applyPlanPath,
@@ -32,6 +95,9 @@ Result<void> launchApplyProcess(const Config& config, const std::filesystem::pat
     if (config.updaterExecutable.empty()) {
         return Result<void>::fail({ErrorCode::ApplyLaunchFailed, "updaterExecutable is required", phase});
     }
+    if (config.tempDir.empty()) {
+        return Result<void>::fail({ErrorCode::ApplyLaunchFailed, "tempDir is required", phase});
+    }
     if (!util::isLowerHexSha256(applyPlanDigest)) {
         return Result<void>::fail({ErrorCode::ApplyLaunchFailed, "A valid apply-plan digest is required", phase});
     }
@@ -39,8 +105,13 @@ Result<void> launchApplyProcess(const Config& config, const std::filesystem::pat
         return Result<void>::fail({ErrorCode::ApplyLaunchFailed, "applyWaitTimeout is outside the safe range", phase});
     }
 
+    auto launcherExecutable = prepareLauncherCopy(config, phase);
+    if (!launcherExecutable) {
+        return Result<void>::fail(launcherExecutable.error());
+    }
+
     ProcessLaunchRequest request;
-    request.executable = config.updaterExecutable;
+    request.executable = launcherExecutable.value();
     request.workingDirectory = config.installDir;
     request.detached = true;
     request.arguments = {"--plan",         util::pathToUtf8(applyPlanPath),

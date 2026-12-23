@@ -103,6 +103,11 @@ updater.markCurrentVersionHealthy();
 零表示禁用截止时间。健康确认会原子清除匹配的 pending 记录，但回滚备份会保留
 在按 manifest 隔离的目录中；库不会自动删除这些备份。
 
+如果用户确认了之前展示的“有可用更新”结果后需要重新检查 manifest，可调用
+`checkAndDownloadAsync(false)`，在开始下载前跳过重复的 `onCheckResult`；已是最新
+或需要重装等终态结果仍会通知。启动 `autoupdater_apply` 时，库会从 `tempDir` 下
+的暂存副本运行，因此已安装的 updater 可执行文件本身也可以被本次更新替换。
+
 ## 安装和集成
 
 安装后使用：

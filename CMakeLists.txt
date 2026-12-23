@@ -202,7 +202,7 @@ target_include_directories(libAutoUpdater
         ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 target_compile_definitions(libAutoUpdater
-    PUBLIC
+    PRIVATE
         LIBAUTOUPDATER_VERSION="${PROJECT_VERSION}")
 
 if(WIN32)
@@ -335,7 +335,8 @@ configure_package_config_file(
 write_basic_package_version_file(
     ${CMAKE_CURRENT_BINARY_DIR}/libAutoUpdaterConfigVersion.cmake
     VERSION ${PROJECT_VERSION}
-    COMPATIBILITY SameMajorVersion)
+    # 0.x releases may break the API between minor versions.
+    COMPATIBILITY SameMinorVersion)
 
 install(FILES
     ${CMAKE_CURRENT_BINARY_DIR}/libAutoUpdaterConfig.cmake
