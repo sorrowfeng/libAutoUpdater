@@ -4,4 +4,6 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    # Set to 0 to disable automatic version-update pull requests.
+    # Raise this limit to re-enable weekly GitHub Actions updates.
+    open-pull-requests-limit: 0
